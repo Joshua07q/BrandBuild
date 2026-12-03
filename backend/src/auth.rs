@@ -25,6 +25,15 @@ impl IntoResponse for AuthError {
 #[derive(Deserialize)]
 struct Claims { sub: String, tenant_id: String, exp: usize }
 
+/// Pull the `bb_session` JWT out of a Cookie header, if the browser sent one.
+fn session_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
+    let raw = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok())?;
+    raw.split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == "bb_session")
+        .map(|(_, value)| value.to_string())
+}
+
 pub async fn resolve_bearer(parts: &Parts, pool: &PgPool) -> Result<TenantContext, AuthError> {
     // Local endpoint checks can use explicit DEV_* values. They are disabled unless
     // configured; production uses signed bearer tokens and a membership lookup.
@@ -35,8 +44,13 @@ pub async fn resolve_bearer(parts: &Parts, pool: &PgPool) -> Result<TenantContex
         (Uuid::parse_str(t).map_err(|_| AuthError::Unauthorized)?, Uuid::parse_str(a).map_err(|_| AuthError::Unauthorized)?)
     } else {
         let secret = std::env::var("JWT_SECRET").map_err(|_| AuthError::NotConfigured)?;
-        let header = parts.headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).ok_or(AuthError::Unauthorized)?;
-        let token = header.strip_prefix("Bearer ").ok_or(AuthError::Unauthorized)?;
+        // Prefer an explicit bearer header; fall back to the session cookie that
+        // /auth/login sets so browser clients work without marshalling tokens.
+        let token = match parts.headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+            Some(header) => header.strip_prefix("Bearer ").ok_or(AuthError::Unauthorized)?.to_string(),
+            None => session_cookie(&parts.headers).ok_or(AuthError::Unauthorized)?,
+        };
+        let token = token.as_str();
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         let claims = decode::<Claims>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation).map_err(|_| AuthError::Unauthorized)?.claims;

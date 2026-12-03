@@ -13,6 +13,7 @@ export const ROUTES = {
   settings: `${APP_HOME}/settings`,
   billing: `${APP_HOME}/billing`,
   notifications: `${APP_HOME}/notifications`,
+  accounts: `${APP_HOME}/accounts`,
   connect: `${APP_HOME}/onboarding/connect`,
   onboarding: `${APP_HOME}/onboarding`,
   post: (id: string) => `${APP_HOME}/posts/${encodeURIComponent(id)}`,

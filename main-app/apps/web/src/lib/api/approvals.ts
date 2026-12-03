@@ -34,7 +34,7 @@ const canDecide = (d: MockDb) => d.session.role !== "editor";
 
 /** Posts waiting for approval, soonest to go out first. */
 export async function listApprovals(): Promise<ApiResult<PostItem[]>> {
-  if (API_MODE === "http") return apiFetch<PostItem[]>("/v1/approvals");
+  if (API_MODE === "http") return apiFetch<PostItem[]>("/v1/web/approvals");
   return read((d) =>
     d.posts.filter((p) => p.state === "approval").sort((a, b) => postTimestamp(a) - postTimestamp(b)),
   );
@@ -51,7 +51,7 @@ function waiting(d: MockDb, id: string) {
 
 /** Approve: the post is scheduled for its time, or a minute from now if that has passed. */
 export async function approvePost(id: string): Promise<ApiResult<DecisionReceipt>> {
-  if (API_MODE === "http") return apiFetch<DecisionReceipt>(`/v1/posts/${enc(id)}/approve`, { method: "POST" });
+  if (API_MODE === "http") return apiFetch<DecisionReceipt>(`/v1/web/posts/${enc(id)}/approve`, { method: "POST" });
   return write((d) => {
     const w = waiting(d, id);
     if (typeof w === "string") return w;
@@ -70,7 +70,7 @@ export async function approvePost(id: string): Promise<ApiResult<DecisionReceipt
 /** Send it back with a note. The post moves to Drafts, carrying the note. */
 export async function requestChanges(id: string, note: string): Promise<ApiResult<DecisionReceipt>> {
   if (API_MODE === "http") {
-    return apiFetch<DecisionReceipt>(`/v1/posts/${enc(id)}/request-changes`, { method: "POST", body: { note } });
+    return apiFetch<DecisionReceipt>(`/v1/web/posts/${enc(id)}/request-changes`, { method: "POST", body: { note } });
   }
   return write((d) => {
     if (!note.trim()) return "invalid";
@@ -80,7 +80,7 @@ export async function requestChanges(id: string, note: string): Promise<ApiResul
 
 /** Reject: the post won't go out and moves back to Drafts. */
 export async function rejectPost(id: string): Promise<ApiResult<DecisionReceipt>> {
-  if (API_MODE === "http") return apiFetch<DecisionReceipt>(`/v1/posts/${enc(id)}/reject`, { method: "POST" });
+  if (API_MODE === "http") return apiFetch<DecisionReceipt>(`/v1/web/posts/${enc(id)}/reject`, { method: "POST" });
   return write((d) => toDraft(d, id, "reject"));
 }
 
@@ -96,7 +96,7 @@ function toDraft(d: MockDb, id: string, decision: "changes" | "reject", note?: s
 /** Undo a decision: the post is waiting for approval again, as it was. */
 export async function undoDecision(r: DecisionReceipt): Promise<ApiResult<PostItem>> {
   if (API_MODE === "http") {
-    return apiFetch<PostItem>(`/v1/posts/${enc(r.postId)}/undo-decision`, { method: "POST" });
+    return apiFetch<PostItem>(`/v1/web/posts/${enc(r.postId)}/undo-decision`, { method: "POST" });
   }
   return write((d) => {
     if (!canDecide(d)) return "forbidden";

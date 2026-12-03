@@ -40,3 +40,10 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 brandbuild-waitlist-*.json
+
+# local verification artefacts
+backend/.dev-mail/
+main-app/apps/web/e2e/screenshots/
+shots/
+shots2/
+seed_local_test.sql

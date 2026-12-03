@@ -14,7 +14,12 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState { pool };
     tokio::spawn(workers::run(state.clone()));
     let app = api::router(state);
-    let addr: SocketAddr = "0.0.0.0:3000".parse()?;
+    // PORT/BIND_ADDR let a second instance run for tests; 3000 stays the default.
+    let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| {
+        let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
+        format!("0.0.0.0:{port}")
+    });
+    let addr: SocketAddr = bind.parse().context("BIND_ADDR/PORT is not a valid socket address")?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "BrandBuild API listening");
     axum::serve(listener, app).await?;

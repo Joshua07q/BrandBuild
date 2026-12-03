@@ -15,7 +15,8 @@ export type ApiError =
   | "network"
   | "not_found"
   | "forbidden"
-  | "conflict";
+  | "conflict"
+  | "unsupported";
 
 export type ApiResult<T = void> =
   | { ok: true; data: T }
