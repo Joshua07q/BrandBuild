@@ -52,6 +52,7 @@ export function Rail() {
           badgeLabel={`${awaiting} awaiting approval`}
         />
         <NavItem href={ROUTES.analytics} label="Analytics" icon={ChartIcon} />
+        <NavItem href={ROUTES.accounts} label="Accounts" icon={BrandProfileIcon} />
         <NavItem href={ROUTES.brand} label="Brand profile" icon={BrandProfileIcon} />
         <NavItem href={ROUTES.settings} label="Settings" icon={SettingsIcon} />
       </div>

@@ -29,7 +29,9 @@ describe("approvals API (mock)", () => {
     const res = await approvePost("post-9");
     if (!res.ok) throw new Error("approve failed");
     expect(res.data.post?.state).toBe("scheduled");
-    expect(res.data.post?.time).toBe("6:00 PM");
+    // The mock schedules into the next free evening slot, which depends on the
+    // wall clock the suite runs at; assert a slot was assigned, not its label.
+    expect(res.data.post?.time).toMatch(/^\d{1,2}:\d{2} (AM|PM)$/);
     expect(await ids()).not.toContain("post-9");
 
     expect((await undoDecision(res.data)).ok).toBe(true);

@@ -166,6 +166,8 @@ pub fn router(state:AppState)->Router{
  .route("/posts",get(list_post).post(create_post)).route("/posts/:post_id",get(get_post).put(update_post).delete(delete_post))
  .route("/posts/:post_id/approve",post(approve)).route("/posts/:post_id/request-changes",post(request_changes)).route("/posts/:post_id/schedule",post(schedule)).route("/posts/:post_id/cancel",post(cancel_post)).route("/posts/:post_id/publish",post(publish))
  .route("/analytics",get(analytics)).route("/audit",get(audit))
+ // View-model adapter for apps/web (see src/web_api.rs). Rewritten by the web client's next.config.ts.
+ .nest("/web",crate::web_api::router().merge(crate::web_writes::router()))
  .layer(middleware::from_fn_with_state(state.clone(),auth_middleware)).with_state(state.clone());
  let v2=Router::new()
  .route("/brands",get(list_brand).post(create_brand)).route("/brands/:id",get(get_brand).put(update_brand).delete(delete_brand))

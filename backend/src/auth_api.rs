@@ -2,7 +2,13 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+use axum::{
+    extract::State,
+    http::{header, HeaderValue, StatusCode},
+    response::IntoResponse,
+    routing::post,
+    Json, Router,
+};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use lettre::{
@@ -180,7 +186,52 @@ fn hash_code(code: &str) -> Result<String, AuthApiError> {
         .map_err(|_| AuthApiError::Internal)
 }
 
+/// Local mail sink used when SMTP is not configured, so signup and password
+/// reset can be exercised in development without pretending an email was sent.
+/// Set AUTH_DEV_MAIL_DIR to a directory (or AUTH_DEV_MAIL=1 for ./.dev-mail).
+fn dev_mail_dir() -> Option<std::path::PathBuf> {
+    match std::env::var("AUTH_DEV_MAIL_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => Some(std::path::PathBuf::from(dir)),
+        _ => match std::env::var("AUTH_DEV_MAIL") {
+            Ok(value) if value == "1" || value.eq_ignore_ascii_case("true") => {
+                Some(std::path::PathBuf::from("./.dev-mail"))
+            }
+            _ => None,
+        },
+    }
+}
+
+/// True when a code can actually leave the process: real SMTP or the dev sink.
+/// Signup checks this before inserting anything so a missing mail transport
+/// cannot leave a half-created user behind.
+fn ensure_mail_configured() -> Result<(), AuthApiError> {
+    if std::env::var("SMTP_HOST").is_ok() || dev_mail_dir().is_some() {
+        Ok(())
+    } else {
+        Err(AuthApiError::NotConfigured)
+    }
+}
+
 async fn send_code_email(to: &str, code: &str, purpose: &str) -> Result<(), AuthApiError> {
+    if std::env::var("SMTP_HOST").is_err() {
+        let dir = dev_mail_dir().ok_or(AuthApiError::NotConfigured)?;
+        std::fs::create_dir_all(&dir).map_err(|_| AuthApiError::Internal)?;
+        let path = dir.join("outbox.log");
+        let line = format!(
+            "{} to={to} purpose={purpose} code={code}\n",
+            Utc::now().to_rfc3339()
+        );
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|_| AuthApiError::Internal)?;
+        file.write_all(line.as_bytes())
+            .map_err(|_| AuthApiError::Internal)?;
+        tracing::info!(path=%path.display(), %to, purpose, "auth code written to local dev mail sink");
+        return Ok(());
+    }
     let host = std::env::var("SMTP_HOST").map_err(|_| AuthApiError::NotConfigured)?;
     let username = std::env::var("SMTP_USERNAME").map_err(|_| AuthApiError::NotConfigured)?;
     let password = std::env::var("SMTP_PASSWORD").map_err(|_| AuthApiError::NotConfigured)?;
@@ -267,6 +318,9 @@ async fn signup(
         return Err(AuthApiError::Invalid);
     }
     validate_password(&input.password)?;
+    // Refuse before touching the database when no mail path exists, so a failed
+    // signup never leaves a user without a verification code.
+    ensure_mail_configured()?;
     let password_hash = hash_password(&input.password)?;
     let user_id = Uuid::new_v4();
     let tenant_id = Uuid::new_v4();
@@ -308,8 +362,29 @@ async fn signup(
         .execute(&mut *tx)
         .await
         .map_err(|_| AuthApiError::Internal)?;
+    // Store the verification code inside the same transaction as the account and
+    // only commit once the code has actually been handed to a transport (SMTP or
+    // the local dev sink). A delivery failure rolls the whole signup back.
+    let code = generate_code();
+    let hash = hash_code(&code)?;
+    sqlx::query(
+        "INSERT INTO auth_codes(user_id,purpose,code_hash,expires_at) \
+         VALUES($1,'verify_email',$2,now()+make_interval(mins => $3))",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .bind(CODE_TTL_MINUTES as i32)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=?error, "failed to store signup code");
+        AuthApiError::Internal
+    })?;
+    if let Err(error) = send_code_email(&email, &code, "verify_email").await {
+        let _ = tx.rollback().await;
+        return Err(error);
+    }
     tx.commit().await.map_err(|_| AuthApiError::Internal)?;
-    issue_code(&state.pool, user_id, &email, "verify_email").await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({"data":{"user_id":user_id,"email":email,"verification_required":true}})),
@@ -319,7 +394,7 @@ async fn signup(
 async fn login(
     State(state): State<AppState>,
     Json(input): Json<LoginInput>,
-) -> Result<Json<Value>, AuthApiError> {
+) -> Result<impl IntoResponse, AuthApiError> {
     let email = normalized_email(&input.identifier)?;
     let row = sqlx::query(
         "SELECT u.id,u.password_hash,u.email_verified_at,m.tenant_id FROM users u JOIN tenant_memberships m ON m.user_id=u.id WHERE u.email=$1 ORDER BY m.created_at LIMIT 1",
@@ -347,14 +422,23 @@ async fn login(
         return Err(AuthApiError::Unauthorized);
     }
     let token = signed_token(user_id, tenant_id, Duration::hours(12), None)?;
-    Ok(Json(json!({
-        "data": {
-            "access_token": token,
-            "token_type": "Bearer",
-            "expires_in": 43200,
-            "user": {"id": user_id, "email": email}
-        }
-    })))
+    let cookie = format!("bb_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie).map_err(|_| AuthApiError::Internal)?,
+    );
+    Ok((
+        headers,
+        Json(json!({
+            "data": {
+                "access_token": token,
+                "token_type": "Bearer",
+                "expires_in": 43200,
+                "user": {"id": user_id, "email": email}
+            }
+        })),
+    ))
 }
 
 async fn request_code(
@@ -386,7 +470,7 @@ async fn request_code(
 async fn verify_code(
     State(state): State<AppState>,
     Json(input): Json<CodeInput>,
-) -> Result<Json<Value>, AuthApiError> {
+) -> Result<(axum::http::HeaderMap, Json<Value>), AuthApiError> {
     let email = normalized_email(&input.identifier)?;
     if input.code.len() != 6 || !input.code.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(AuthApiError::InvalidCode);
@@ -455,14 +539,25 @@ async fn verify_code(
     tx.commit().await.map_err(|_| AuthApiError::Internal)?;
     if purpose == "verify_email" {
         let token = signed_token(user_id, tenant_id, Duration::hours(12), None)?;
-        Ok(Json(json!({
-            "data": {
-                "verified": true,
-                "access_token": token,
-                "token_type": "Bearer",
-                "expires_in": 43200
-            }
-        })))
+        // A fresh signup is signed in as soon as the address is verified, so the
+        // browser gets the same bb_session cookie /auth/login issues.
+        let cookie = format!("bb_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200");
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie).map_err(|_| AuthApiError::Internal)?,
+        );
+        Ok((
+            headers,
+            Json(json!({
+                "data": {
+                    "verified": true,
+                    "access_token": token,
+                    "token_type": "Bearer",
+                    "expires_in": 43200
+                }
+            })),
+        ))
     } else {
         let reset_token = signed_token(
             user_id,
@@ -470,8 +565,9 @@ async fn verify_code(
             Duration::minutes(MAX_RESET_TOKEN_MINUTES),
             Some("reset_password"),
         )?;
-        Ok(Json(
-            json!({"data":{"verified":true,"reset_token":reset_token}}),
+        Ok((
+            axum::http::HeaderMap::new(),
+            Json(json!({"data":{"verified":true,"reset_token":reset_token}})),
         ))
     }
 }

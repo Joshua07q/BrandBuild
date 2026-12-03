@@ -4,7 +4,7 @@ import { apiFetch } from "./http";
 import type { AccountPlatform, ApiResult, ConnectedAccount, PlatformConfig } from "./types";
 
 export async function listAccounts(): Promise<ApiResult<ConnectedAccount[]>> {
-  if (API_MODE === "http") return apiFetch<ConnectedAccount[]>("/v1/accounts");
+  if (API_MODE === "http") return apiFetch<ConnectedAccount[]>("/v1/web/accounts");
   return read((d) => d.accounts);
 }
 
@@ -22,6 +22,23 @@ export const CONNECTABLE: { id: AccountPlatform; name: string; badge: string; bg
   { id: "fb", name: "Facebook", badge: "f", bg: "#1877F2", blurb: "Pages you manage" },
   { id: "yt", name: "YouTube", badge: "YT", bg: "#E6002E", blurb: "Shorts and community posts" },
 ];
+
+/** Frontend platform codes map to the provider slugs the API stores. */
+const PROVIDER_OF: Record<AccountPlatform, string> = {
+  ig: "instagram",
+  li: "linkedin",
+  tt: "tiktok",
+  fb: "facebook",
+  yt: "youtube",
+};
+
+const NAME_OF: Record<AccountPlatform, string> = {
+  ig: "Instagram",
+  li: "LinkedIn",
+  tt: "TikTok",
+  fb: "Facebook",
+  yt: "YouTube",
+};
 
 const SAMPLE_HANDLES: Record<AccountPlatform, [string, string]> = {
   ig: ["@novastudio.co", "2.5K followers"],
@@ -49,8 +66,22 @@ function upsert(d: { accounts: ConnectedAccount[] }, platform: AccountPlatform, 
  */
 export async function startConnect(platform: AccountPlatform): Promise<ApiResult<ConnectedAccount>> {
   if (API_MODE === "http") {
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- external API origin
-    window.location.assign(`${API_URL}/v1/accounts/oauth/${platform}`);
+    // Two steps, both real routes: record the channel, then ask for the provider
+    // URL. The API answers authorization_url:null while OAuth has no credentials,
+    // and we say so rather than redirecting to a 404.
+    // Canonical channel route: provider slug, display name. Response is { data: { id } }.
+    const channel = await apiFetch<{ id: string }>("/v1/channels", {
+      method: "POST",
+      body: { provider: PROVIDER_OF[platform], display_name: NAME_OF[platform] },
+    });
+    if (!channel.ok) return channel;
+    const start = await apiFetch<{ authorization_url: string | null }>(
+      `/v1/channels/${channel.data.id}/oauth/start`,
+      { method: "POST" },
+    );
+    if (!start.ok) return start;
+    if (!start.data.authorization_url) return { ok: false, error: "unsupported" };
+    window.location.assign(start.data.authorization_url);
     return { ok: false, error: "network" };
   }
   return write((d) => upsert(d, platform, { status: "connecting" }));
@@ -73,11 +104,11 @@ export async function finishConnect(platform: AccountPlatform): Promise<ApiResul
 }
 
 export async function cancelConnect(platform: AccountPlatform): Promise<ApiResult<ConnectedAccount>> {
-  if (API_MODE === "http") return apiFetch<ConnectedAccount>(`/v1/accounts/${platform}/cancel`, { method: "POST" });
+  if (API_MODE === "http") return apiFetch<ConnectedAccount>(`/v1/web/accounts/${platform}/cancel`, { method: "POST" });
   return write((d) => upsert(d, platform, { status: "disconnected" }));
 }
 
 export async function disconnectAccount(platform: AccountPlatform): Promise<ApiResult<ConnectedAccount>> {
-  if (API_MODE === "http") return apiFetch<ConnectedAccount>(`/v1/accounts/${platform}`, { method: "DELETE" });
+  if (API_MODE === "http") return apiFetch<ConnectedAccount>(`/v1/web/accounts/${platform}`, { method: "DELETE" });
   return write((d) => upsert(d, platform, { status: "disconnected", handle: "", note: undefined }));
 }

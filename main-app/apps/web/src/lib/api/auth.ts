@@ -93,8 +93,14 @@ export async function requestCode(identifier: string): Promise<ApiResult> {
   return ok;
 }
 
-export async function verifyCode(code: string): Promise<ApiResult> {
-  if (API_MODE === "http") return apiFetch("/v1/auth/code/verify", { method: "POST", body: { code } });
+export async function verifyCode(code: string, identifier?: string): Promise<ApiResult> {
+  // The API verifies a code against its owner, so the identifier must travel
+  // with it; signup/login both keep it in the pending store for this screen.
+  if (API_MODE === "http")
+    return apiFetch("/v1/auth/code/verify", {
+      method: "POST",
+      body: { code, identifier: identifier ?? "" },
+    });
   await wait();
   if (code === MOCK_CODE) {
     setMockSessionCookie();

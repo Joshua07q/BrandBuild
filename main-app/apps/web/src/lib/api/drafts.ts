@@ -4,12 +4,12 @@ import { apiFetch } from "./http";
 import type { ApiResult, DraftItem } from "./types";
 
 export async function listDrafts(): Promise<ApiResult<DraftItem[]>> {
-  if (API_MODE === "http") return apiFetch<DraftItem[]>("/v1/drafts");
+  if (API_MODE === "http") return apiFetch<DraftItem[]>("/v1/web/drafts");
   return read((d) => d.drafts);
 }
 
 export async function getDraft(id: string): Promise<ApiResult<DraftItem>> {
-  if (API_MODE === "http") return apiFetch<DraftItem>(`/v1/drafts/${encodeURIComponent(id)}`);
+  if (API_MODE === "http") return apiFetch<DraftItem>(`/v1/web/drafts/${encodeURIComponent(id)}`);
   const res = await read((d) => d.drafts.find((x) => x.id === id) ?? null);
   if (!res.ok) return res;
   return res.data ? { ok: true, data: res.data } : { ok: false, error: "not_found" };
@@ -20,7 +20,7 @@ export async function updateDraft(
   patch: Partial<Omit<DraftItem, "id">>,
 ): Promise<ApiResult<DraftItem>> {
   if (API_MODE === "http") {
-    return apiFetch<DraftItem>(`/v1/drafts/${encodeURIComponent(id)}`, { method: "PATCH", body: patch });
+    return apiFetch<DraftItem>(`/v1/web/drafts/${encodeURIComponent(id)}`, { method: "PATCH", body: patch });
   }
   return write((d) => {
     const draft = d.drafts.find((x) => x.id === id);
@@ -31,7 +31,7 @@ export async function updateDraft(
 }
 
 export async function createDraft(input: Omit<DraftItem, "id">): Promise<ApiResult<DraftItem>> {
-  if (API_MODE === "http") return apiFetch<DraftItem>("/v1/drafts", { method: "POST", body: input });
+  if (API_MODE === "http") return apiFetch<DraftItem>("/v1/web/drafts", { method: "POST", body: input });
   return write((d) => {
     const draft: DraftItem = { ...input, id: newId("draft") };
     d.drafts.unshift(draft);
@@ -42,7 +42,7 @@ export async function createDraft(input: Omit<DraftItem, "id">): Promise<ApiResu
 /** Deletes a draft. Returns its old position so Undo can restore it in place. */
 export async function deleteDraft(id: string): Promise<ApiResult<{ index: number }>> {
   if (API_MODE === "http") {
-    return apiFetch<{ index: number }>(`/v1/drafts/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return apiFetch<{ index: number }>(`/v1/web/drafts/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
   return write((d) => {
     const index = d.drafts.findIndex((x) => x.id === id);
@@ -55,7 +55,7 @@ export async function deleteDraft(id: string): Promise<ApiResult<{ index: number
 /** Undo a delete: the same draft, same id, back where it was. */
 export async function restoreDraft(draft: DraftItem, index: number): Promise<ApiResult<DraftItem>> {
   if (API_MODE === "http") {
-    return apiFetch<DraftItem>(`/v1/drafts/${encodeURIComponent(draft.id)}/restore`, { method: "POST" });
+    return apiFetch<DraftItem>(`/v1/web/drafts/${encodeURIComponent(draft.id)}/restore`, { method: "POST" });
   }
   return write((d) => {
     if (d.drafts.some((x) => x.id === draft.id)) return "conflict";
